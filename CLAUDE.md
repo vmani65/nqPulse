@@ -295,6 +295,11 @@ ahead. Stop and wait for the owner (Vinoth) after each slice.
 
 ## 2. Build & run
 
+- **Source control (since 2026-10-25):** private GitHub repo `https://github.com/vmani65/nqPulse`, branch `main`,
+  remote `origin` over HTTPS (Git Credential Manager holds the login). Commit/push only when the owner asks.
+  `.gitignore` excludes `target/`, `frontend/node*`, the baked `static/`, `*.db`/`*.log`, and
+  `.claude/settings.local.json`; the AccelPix key is never committed (env `NQPULSE_LIVE_APIKEY`).
+
 - **JDK:** Java 25 (Temurin `jdk-25.0.3.9`). `JAVA_HOME` is already set permanently for the user to that JDK.
   The machine's default `java` is 17 — do NOT rely on it; a fresh terminal picks up JDK 25 via `JAVA_HOME`.
 - **Build:** `mvn clean install` (or `.\mvnw.cmd clean package`). The Maven Wrapper pins Maven 3.9.16.

@@ -27,6 +27,17 @@ class AflSeriesTest {
     }
 
     @Test
+    void refBoolIsFalseOnTheFirstBarThenOneBarBack() {
+        AflSeries.RefBool ref = new AflSeries.RefBool();
+        assertFalse(ref.update(true));
+        assertTrue(ref.update(false));
+        assertFalse(ref.update(true));
+        AflSeries.RefBool copy = new AflSeries.RefBool(ref);
+        assertTrue(copy.update(false));
+        assertTrue(ref.update(false));
+    }
+
+    @Test
     void barsSinceIsZeroOnATrueBarAndCountsUpOtherwise() {
         AflSeries.BarsSince bs = new AflSeries.BarsSince();
         assertEquals(0L, bs.update(false));

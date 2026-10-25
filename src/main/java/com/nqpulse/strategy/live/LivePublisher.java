@@ -119,7 +119,7 @@ public class LivePublisher {
             indicatorList = new ArrayList<>(indicators);
         }
         CandleUpdate current = forming;
-        if (current != null && (candleList.isEmpty() || current.time() > candleList.get(candleList.size() - 1).time())) {
+        if (current != null && (candleList.isEmpty() || current.time() > candleList.getLast().time())) {
             candleList.add(current);
         }
         Supplier<LiveStatus> source = statusSource;

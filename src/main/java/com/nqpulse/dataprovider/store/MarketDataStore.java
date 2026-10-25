@@ -142,7 +142,7 @@ public final class MarketDataStore implements AutoCloseable {
         try {
             connection.rollback();
             connection.setAutoCommit(true);
-        } catch (SQLException ignored) {
+        } catch (SQLException _) {
         }
     }
 
@@ -150,7 +150,7 @@ public final class MarketDataStore implements AutoCloseable {
     public void close() {
         try {
             connection.close();
-        } catch (SQLException ignored) {
+        } catch (SQLException _) {
         }
     }
 }

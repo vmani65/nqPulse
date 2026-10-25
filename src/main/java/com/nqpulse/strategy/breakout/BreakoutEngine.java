@@ -1,9 +1,6 @@
 package com.nqpulse.strategy.breakout;
 
-import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -11,6 +8,7 @@ import java.util.List;
 
 import com.nqpulse.dataprovider.backtest.Bar;
 import com.nqpulse.strategy.breakout.afl.AflMath;
+import com.nqpulse.strategy.breakout.afl.DoubleWindow;
 
 /**
  * Layer-1 of the breakout strategy: a stateful, streaming translation of breakout.afl's indicator math.
@@ -46,7 +44,6 @@ import com.nqpulse.strategy.breakout.afl.AflMath;
  */
 public final class BreakoutEngine {
 
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final int MARKET_OPEN_MINUTE = 9 * 60 + 15;
     private static final int ATR_PERIOD = 14;
 
@@ -57,11 +54,13 @@ public final class BreakoutEngine {
     private static final int LEN3 = 30;
     private static final int LEN4 = 110;
     private static final int VWAP_HISTORY = 200;
+    private static final int HHV_PERIOD = 4;
 
     private final BandParams bands;
 
     private boolean seen;
-    private LocalDate prevDate;
+    private long prevEpochDay = Long.MIN_VALUE;
+    private int currentYearMonth;
     private int prevYearMonth;
 
     private int barIndex;
@@ -77,15 +76,15 @@ public final class BreakoutEngine {
     private double atr14Sum;
     private double atr14 = Double.NaN;
 
-    private final Deque<Double> vwapHistory;
+    private final DoubleWindow vwapHistory;
 
     private final BarAggregator hourlyBars;
     private float prevHourlyCloseF = Float.NaN;
     private int hAtrCount;
     private double hAtrSum;
     private float hAtrF = Float.NaN;
-    private final Deque<Double> hourlyAtrWindow;
-    private final Deque<Double> hourlyLrWindow;
+    private final DoubleWindow hourlyAtrWindow;
+    private final DoubleWindow hourlyLrWindow;
     private double currentPrbatr = Double.NaN;
     private double prevPrbatr = Double.NaN;
     private int hourlyState = -1;
@@ -94,8 +93,8 @@ public final class BreakoutEngine {
     private double currentHourlyLr = Double.NaN;
 
     private final BarAggregator fifteenBars;
-    private final Deque<Double> completed15Highs;
-    private final Deque<Double> completed15Lows;
+    private final DoubleWindow completed15Highs;
+    private final DoubleWindow completed15Lows;
 
     private static final int NO_NEW_ENTRY_BEFORE_MINUTE = 9 * 60 + 30;
     private final SignalChain signals;
@@ -136,13 +135,13 @@ public final class BreakoutEngine {
         this.literalPctHour = literalPctHour;
         this.parity = parity;
         this.bands = bands;
-        this.vwapHistory = new ArrayDeque<>();
+        this.vwapHistory = new DoubleWindow(VWAP_HISTORY);
         this.hourlyBars = new BarAggregator(60, 30);
-        this.hourlyAtrWindow = new ArrayDeque<>();
-        this.hourlyLrWindow = new ArrayDeque<>();
+        this.hourlyAtrWindow = new DoubleWindow(PERIODS);
+        this.hourlyLrWindow = new DoubleWindow(PERIODS + 1);
         this.fifteenBars = new BarAggregator(15);
-        this.completed15Highs = new ArrayDeque<>();
-        this.completed15Lows = new ArrayDeque<>();
+        this.completed15Highs = new DoubleWindow(HHV_PERIOD);
+        this.completed15Lows = new DoubleWindow(HHV_PERIOD);
         this.signals = new SignalChain();
         this.hourBuffer = new ArrayDeque<>();
     }
@@ -159,7 +158,8 @@ public final class BreakoutEngine {
         this.parity = other.parity;
         this.bands = other.bands;
         this.seen = other.seen;
-        this.prevDate = other.prevDate;
+        this.prevEpochDay = other.prevEpochDay;
+        this.currentYearMonth = other.currentYearMonth;
         this.prevYearMonth = other.prevYearMonth;
         this.barIndex = other.barIndex;
         this.barsSoFarToday = other.barsSoFarToday;
@@ -171,14 +171,14 @@ public final class BreakoutEngine {
         this.atr14Count = other.atr14Count;
         this.atr14Sum = other.atr14Sum;
         this.atr14 = other.atr14;
-        this.vwapHistory = new ArrayDeque<>(other.vwapHistory);
+        this.vwapHistory = new DoubleWindow(other.vwapHistory);
         this.hourlyBars = new BarAggregator(other.hourlyBars);
         this.prevHourlyCloseF = other.prevHourlyCloseF;
         this.hAtrCount = other.hAtrCount;
         this.hAtrSum = other.hAtrSum;
         this.hAtrF = other.hAtrF;
-        this.hourlyAtrWindow = new ArrayDeque<>(other.hourlyAtrWindow);
-        this.hourlyLrWindow = new ArrayDeque<>(other.hourlyLrWindow);
+        this.hourlyAtrWindow = new DoubleWindow(other.hourlyAtrWindow);
+        this.hourlyLrWindow = new DoubleWindow(other.hourlyLrWindow);
         this.currentPrbatr = other.currentPrbatr;
         this.prevPrbatr = other.prevPrbatr;
         this.hourlyState = other.hourlyState;
@@ -186,8 +186,8 @@ public final class BreakoutEngine {
         this.currentHourlyAtr = other.currentHourlyAtr;
         this.currentHourlyLr = other.currentHourlyLr;
         this.fifteenBars = new BarAggregator(other.fifteenBars);
-        this.completed15Highs = new ArrayDeque<>(other.completed15Highs);
-        this.completed15Lows = new ArrayDeque<>(other.completed15Lows);
+        this.completed15Highs = new DoubleWindow(other.completed15Highs);
+        this.completed15Lows = new DoubleWindow(other.completed15Lows);
         this.signals = new SignalChain(other.signals);
         this.hourBuffer = new ArrayDeque<>(other.hourBuffer);
     }
@@ -341,14 +341,19 @@ public final class BreakoutEngine {
      * {@code ATR(1)}/{@code ATR(14)}, and the causal 15-min {@code HHV/LLV(4)} → {@code pct_hour}. Snapshots the
      * VWAP history so {@code lvwap} can be computed later (parity defers it to hour close). Does not touch the
      * hourly regime — that is advanced by the caller so the live/parity timing difference lives in one place.
+     * The IST day and minute come from {@link IstTime} arithmetic; the year-month is derived from the day only
+     * when the day changes, so no {@code java.time} object is built per bar.
      */
     private Pending phase1(Bar bar, boolean formingHold) {
-        ZonedDateTime time = Instant.ofEpochMilli(bar.windowStart()).atZone(IST);
-        LocalDate date = time.toLocalDate();
-        int minuteOfDay = time.getHour() * 60 + time.getMinute();
-        int yearMonth = time.getYear() * 100 + time.getMonthValue();
+        long epochDay = IstTime.epochDay(bar.windowStart());
+        int minuteOfDay = IstTime.minuteOfDay(bar.windowStart());
 
-        boolean newDay = seen && !date.equals(prevDate);
+        boolean newDay = seen && epochDay != prevEpochDay;
+        if (!seen || newDay) {
+            LocalDate date = LocalDate.ofEpochDay(epochDay);
+            currentYearMonth = date.getYear() * 100 + date.getMonthValue();
+        }
+        int yearMonth = currentYearMonth;
         boolean newMonth = seen && yearMonth != prevYearMonth;
 
         if (newDay) {
@@ -369,7 +374,7 @@ public final class BreakoutEngine {
         vwapSumPv += average * bar.volume();
         vwapSumV += bar.volume();
         double vwap = vwapSumV > 0 ? vwapSumPv / vwapSumV : Double.NaN;
-        pushBounded(vwapHistory, vwap, VWAP_HISTORY);
+        vwapHistory.add(vwap);
 
         double atrIntraday = AflMath.trueRange(bar.high(), bar.low(), prevClose);
         atr14Count++;
@@ -392,16 +397,16 @@ public final class BreakoutEngine {
         } else {
             Bar completed15 = fifteenBars.accept(bar);
             if (completed15 != null) {
-                pushBounded(completed15Highs, completed15.high(), 4);
-                pushBounded(completed15Lows, completed15.low(), 4);
+                completed15Highs.add(completed15.high());
+                completed15Lows.add(completed15.low());
             }
             if (formingHold) {
-                hHour = AflMath.hhv(toArray(completed15Highs), 4);
-                lHour = AflMath.llv(toArray(completed15Lows), 4);
+                hHour = AflMath.hhv(completed15Highs.toArray(), HHV_PERIOD);
+                lHour = AflMath.llv(completed15Lows.toArray(), HHV_PERIOD);
             } else {
                 Bar forming15 = fifteenBars.forming();
-                hHour = AflMath.hhv(withForming(completed15Highs, forming15.high()), 4);
-                lHour = AflMath.llv(withForming(completed15Lows, forming15.low()), 4);
+                hHour = AflMath.hhv(completed15Highs.toArrayPlus(forming15.high()), HHV_PERIOD);
+                lHour = AflMath.llv(completed15Lows.toArrayPlus(forming15.low()), HHV_PERIOD);
             }
             pctHour = Double.isNaN(hHour)
                     ? Double.NaN
@@ -414,10 +419,10 @@ public final class BreakoutEngine {
                 bar.open(), bar.high(), bar.low(), bar.close(), bar.volume(),
                 newDay, newMonth, barsSoFarToday, startBar,
                 vwap, yVwap, atrIntraday, atr14,
-                hHour, lHour, pctHour, avoidOpen, toArray(vwapHistory));
+                hHour, lHour, pctHour, avoidOpen, vwapHistory.toArray());
 
         prevClose = bar.close();
-        prevDate = date;
+        prevEpochDay = epochDay;
         prevYearMonth = yearMonth;
         seen = true;
         barIndex++;
@@ -522,21 +527,21 @@ public final class BreakoutEngine {
         }
         currentHourlyAtr = hAtrF;
 
-        pushBounded(hourlyAtrWindow, hAtrF, PERIODS);
+        hourlyAtrWindow.add(hAtrF);
         if (hourlyAtrWindow.size() < PERIODS) {
             return;
         }
-        double lr = AflMath.linearRegEndpointFloat(toArray(hourlyAtrWindow), PERIODS);
+        double lr = AflMath.linearRegEndpointFloat(hourlyAtrWindow.toArray(), PERIODS);
         if (Double.isNaN(lr)) {
             return;
         }
         currentHourlyLr = lr;
 
-        pushBounded(hourlyLrWindow, lr, PERIODS + 1);
+        hourlyLrWindow.add(lr);
         if (hourlyLrWindow.size() < PERIODS + 1) {
             return;
         }
-        double prbatr = AflMath.percentRankFloat(toArray(hourlyLrWindow), PERIODS);
+        double prbatr = AflMath.percentRankFloat(hourlyLrWindow.toArray(), PERIODS);
         if (Double.isNaN(prbatr)) {
             return;
         }
@@ -566,32 +571,5 @@ public final class BreakoutEngine {
             return LEN3;
         }
         return LEN4;
-    }
-
-    /** Builds the window of recent 15-min highs/lows for {@code HHV/LLV(4)}: the last completed bars plus the forming one. */
-    private static double[] withForming(Deque<Double> completed, double formingValue) {
-        double[] out = new double[completed.size() + 1];
-        int i = 0;
-        for (double v : completed) {
-            out[i++] = v;
-        }
-        out[i] = formingValue;
-        return out;
-    }
-
-    private static void pushBounded(Deque<Double> window, double value, int max) {
-        window.addLast(value);
-        if (window.size() > max) {
-            window.removeFirst();
-        }
-    }
-
-    private static double[] toArray(Deque<Double> window) {
-        double[] out = new double[window.size()];
-        int i = 0;
-        for (double v : window) {
-            out[i++] = v;
-        }
-        return out;
     }
 }

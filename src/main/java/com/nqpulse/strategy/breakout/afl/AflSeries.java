@@ -43,6 +43,33 @@ public final class AflSeries {
     }
 
     /**
+     * {@link Ref} specialised for a boolean series ({@code Ref(iShortPos, -1)}): the previous bar's value, or
+     * {@code false} on the first bar — AFL's null is false inside an {@code AND}, which is the only way the
+     * strategy consumes it. Avoids a {@code Boolean} box per bar on the signal path.
+     */
+    public static final class RefBool {
+
+        private boolean previous;
+        private boolean seen;
+
+        public RefBool() {
+        }
+
+        /** Copy constructor: duplicates the operator's state so a preview can run on a throwaway copy. */
+        public RefBool(RefBool other) {
+            this.previous = other.previous;
+            this.seen = other.seen;
+        }
+
+        public boolean update(boolean current) {
+            boolean prior = seen && previous;
+            previous = current;
+            seen = true;
+            return prior;
+        }
+    }
+
+    /**
      * AmiBroker {@code BarsSince(condition)} — bars since the condition was last true (0 on a true bar).
      * Before the condition is ever true it counts up from the start of data (0 on the first bar), so the
      * regime comparison {@code BarsSince(a) > BarsSince(b)} behaves correctly before both events have fired.

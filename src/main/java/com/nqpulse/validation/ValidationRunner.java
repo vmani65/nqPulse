@@ -48,8 +48,8 @@ public class ValidationRunner implements ApplicationRunner {
                 props.amiTradesPath(), props.tickCsvPath(), props.tf(), props.literal());
 
         List<AmiTrade> reference = AmiTradeListReader.read(Path.of(props.amiTradesPath()));
-        long firstEntry = reference.get(0).entrySec();
-        long lastEntry = reference.get(reference.size() - 1).entrySec();
+        long firstEntry = reference.getFirst().entrySec();
+        long lastEntry = reference.getLast().entrySec();
 
         List<AmiTrade> ours = replayAndPair(lastEntry);
         ours.removeIf(t -> t.entrySec() < firstEntry || t.entrySec() > lastEntry);

@@ -53,15 +53,12 @@
 
         <!-- Slice (live): AccelPix tick feed. OkHttp provides the WebSocket client for AccelPix's SignalR
              push stream and the trust-all SSL setup it needs (its cert is not in the default JDK trust
-             store); Jackson parses the SignalR JSON records. -->
+             store). The SignalR JSON records are parsed with Jackson 3 (tools.jackson), which Spring Boot 4
+             already ships through spring-boot-starter-web — so no second JSON library (Jackson 2) is needed. -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>okhttp</artifactId>
             <version>4.12.0</version>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
         </dependency>
         <!-- Live slice test only: MockWebServer (same OkHttp family) can accept a WebSocket upgrade, so the
              negotiate/handshake/subscribe/reconnect sequence is tested against a fake SignalR hub offline. -->

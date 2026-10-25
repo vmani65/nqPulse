@@ -2,6 +2,7 @@ package com.nqpulse.strategy.breakout.exec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -89,6 +90,17 @@ class OrderBookTest {
         book.cancel("entry");
         assertFalse(book.has("entry"));
         assertTrue(book.onTick(2, 130.0).isEmpty());
+    }
+
+    @Test
+    void noFillReturnsTheSharedEmptyListAndAnEmptyBookStillTracksTheSession() {
+        OrderBook book = new OrderBook();
+        assertSame(book.onTick(1, 99.0), book.onTick(2, 99.5), "the no-fill path returns the same immutable empty list");
+
+        book.place(new StopOrder("entry", Side.BUY, 100.0));
+        List<OrderBook.Fill> fills = book.onTick(3, 101.0);
+
+        assertEquals(100.0, fills.get(0).price(), "ticks seen while the book was empty still count as the prior tick");
     }
 
     @Test

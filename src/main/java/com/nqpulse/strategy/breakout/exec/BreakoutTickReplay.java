@@ -1,8 +1,5 @@
 package com.nqpulse.strategy.breakout.exec;
 
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,6 +9,7 @@ import com.nqpulse.dataprovider.live.Tick;
 import com.nqpulse.strategy.breakout.BandParams;
 import com.nqpulse.strategy.breakout.BarIndicators;
 import com.nqpulse.strategy.breakout.BreakoutEngine;
+import com.nqpulse.strategy.breakout.IstTime;
 import com.nqpulse.strategy.breakout.TickBarAdapter;
 import com.nqpulse.strategy.breakout.exec.BreakoutPositionManager.Plan;
 
@@ -27,7 +25,6 @@ import com.nqpulse.strategy.breakout.exec.BreakoutPositionManager.Plan;
  */
 public final class BreakoutTickReplay {
 
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final int NO_ENTRY_BEFORE_MINUTE = 9 * 60 + 30;
 
     private BreakoutTickReplay() {
@@ -65,7 +62,6 @@ public final class BreakoutTickReplay {
     }
 
     private static boolean entriesAllowed(long millis) {
-        ZonedDateTime t = Instant.ofEpochMilli(millis).atZone(IST);
-        return t.getHour() * 60 + t.getMinute() >= NO_ENTRY_BEFORE_MINUTE;
+        return IstTime.minuteOfDay(millis) >= NO_ENTRY_BEFORE_MINUTE;
     }
 }

@@ -16,8 +16,8 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.nqpulse.dataprovider.backtest.Bar;
+import tools.jackson.databind.JsonNode;
 
 /**
  * AccelPix historical data, fetched as hub invocations over the LIVE stream connection (the vendor exposes
@@ -107,10 +107,10 @@ public class AccelpixHistoryClient {
         List<Bar> out = new ArrayList<>();
         long span = resolutionMinutes * 60_000L;
         for (JsonNode row : rows) {
-            long start = parseHubTime(row.path("td").asText());
+            long start = parseHubTime(row.path("td").asString(""));
             out.add(new Bar(symbol, start, start + span,
-                    row.path("op").asDouble(), row.path("hp").asDouble(),
-                    row.path("lp").asDouble(), row.path("cp").asDouble(),
+                    row.path("op").asDouble(0.0), row.path("hp").asDouble(0.0),
+                    row.path("lp").asDouble(0.0), row.path("cp").asDouble(0.0),
                     row.path("vol").asLong(0), 0));
         }
         return out;
@@ -124,7 +124,7 @@ public class AccelpixHistoryClient {
     static List<Tick> toTicks(JsonNode rows, String symbol) {
         List<Tick> out = new ArrayList<>();
         for (JsonNode row : rows) {
-            out.add(new Tick(symbol, row.path("pr").asDouble(), 0, 0, 0, 0, 0, 0,
+            out.add(new Tick(symbol, row.path("pr").asDouble(0.0), 0, 0, 0, 0, 0, 0,
                     row.path("qt").asLong(0), row.path("oi").asLong(0),
                     AccelpixTickProvider.toEpochMillis(row.path("tm").asLong(0))));
         }

@@ -22,7 +22,7 @@ import com.nqpulse.dataprovider.backtest.Bar;
  */
 public final class BarAggregator {
 
-    private static final long IST_OFFSET_MS = 19_800_000L;
+    private static final long IST_OFFSET_MS = IstTime.OFFSET_MS;
 
     private final long bucketMs;
     private final long anchorMs;
@@ -66,7 +66,21 @@ public final class BarAggregator {
 
     /** Accumulates one 1-min bar; returns the just-completed bar if this one opens a new bucket, else null. */
     public Bar accept(Bar oneMin) {
-        long start = bucketStart(oneMin.windowStart());
+        return fold(oneMin.symbol(), oneMin.windowStart(), oneMin.open(), oneMin.high(), oneMin.low(),
+                oneMin.close(), oneMin.volume(), oneMin.tickCount());
+    }
+
+    /**
+     * Accumulates one traded tick as a degenerate one-point bar ({@code open = high = low = close = price},
+     * one tick, its own volume) without building a {@link Bar} for it — the per-tick path of the live feed and
+     * the tick replay. Returns the just-completed bar if the tick opens a new bucket, else null.
+     */
+    public Bar accept(String tickSymbol, long timeMillis, double price, long tickVolume) {
+        return fold(tickSymbol, timeMillis, price, price, price, price, tickVolume, 1);
+    }
+
+    private Bar fold(String sym, long timeMillis, double o, double h, double l, double c, long vol, int ticks) {
+        long start = bucketStart(timeMillis);
         Bar completed = null;
         if (have && start != bucketStartMs) {
             completed = current();
@@ -75,19 +89,19 @@ public final class BarAggregator {
         if (!have) {
             have = true;
             bucketStartMs = start;
-            symbol = oneMin.symbol();
-            open = oneMin.open();
-            high = oneMin.high();
-            low = oneMin.low();
-            close = oneMin.close();
-            volume = oneMin.volume();
-            tickCount = oneMin.tickCount();
+            symbol = sym;
+            open = o;
+            high = h;
+            low = l;
+            close = c;
+            volume = vol;
+            tickCount = ticks;
         } else {
-            high = Math.max(high, oneMin.high());
-            low = Math.min(low, oneMin.low());
-            close = oneMin.close();
-            volume += oneMin.volume();
-            tickCount += oneMin.tickCount();
+            high = Math.max(high, h);
+            low = Math.min(low, l);
+            close = c;
+            volume += vol;
+            tickCount += ticks;
         }
         return completed;
     }

@@ -6,6 +6,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.nqpulse.strategy.breakout.IstTime;
+
 /**
  * The Layer-2 tick matcher: a small set of resting {@link StopOrder}s keyed by role ({@code id}), matched
  * against the live tick stream. Each {@link #onTick} checks every resting order and fills those the tick
@@ -20,12 +22,10 @@ import java.util.Map;
  * on the level ±a tick; only overnight gaps slip.
  *
  * <p>This is the mechanical core of Layer 2: deciding <i>which</i> orders to rest is the position manager's
- * job. Single-threaded; driven by one replay/live thread.
+ * job. Single-threaded; driven by one replay/live thread. The no-fill path (almost every tick) allocates
+ * nothing: the fill list is created only when an order actually triggers.
  */
 public final class OrderBook {
-
-    private static final long IST_OFFSET_MILLIS = 19_800_000L;
-    private static final long DAY_MILLIS = 86_400_000L;
 
     private final Map<String, StopOrder> resting = new LinkedHashMap<>();
     private double prevPrice = Double.NaN;
@@ -60,24 +60,29 @@ public final class OrderBook {
      * Applies one tick: fills every resting order the tick triggers and removes them so they cannot fill twice.
      * A continuous intraday cross (same session, the previous tick on the correct side of the trigger) fills at
      * the trigger; otherwise — a session gap or the price already past the trigger — it fills at the tick price.
-     * Returns the fills in stable (insertion) order; empty when nothing triggers.
+     * Returns the fills in stable (insertion) order; an empty immutable list when nothing triggers.
      */
     public List<Fill> onTick(long timeMillis, double price) {
-        long day = Math.floorDiv(timeMillis + IST_OFFSET_MILLIS, DAY_MILLIS);
+        long day = IstTime.epochDay(timeMillis);
         boolean sameSession = seen && day == prevDay;
-        List<Fill> fills = new ArrayList<>();
-        Iterator<StopOrder> it = resting.values().iterator();
-        while (it.hasNext()) {
-            StopOrder order = it.next();
-            if (order.triggeredBy(price)) {
-                fills.add(new Fill(order, timeMillis, fillPrice(order, price, sameSession)));
-                it.remove();
+        List<Fill> fills = null;
+        if (!resting.isEmpty()) {
+            Iterator<StopOrder> it = resting.values().iterator();
+            while (it.hasNext()) {
+                StopOrder order = it.next();
+                if (order.triggeredBy(price)) {
+                    if (fills == null) {
+                        fills = new ArrayList<>(2);
+                    }
+                    fills.add(new Fill(order, timeMillis, fillPrice(order, price, sameSession)));
+                    it.remove();
+                }
             }
         }
         prevPrice = price;
         prevDay = day;
         seen = true;
-        return fills;
+        return fills == null ? List.of() : fills;
     }
 
     /**

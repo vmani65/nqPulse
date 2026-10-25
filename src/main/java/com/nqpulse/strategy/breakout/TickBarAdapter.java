@@ -31,16 +31,9 @@ public final class TickBarAdapter {
         this.aggregator = new BarAggregator(tfMinutes);
     }
 
-    /** Folds one tick into the forming bar; returns the just-completed bar if this tick opens a new bucket. */
+    /** Folds one tick into the forming bar (no intermediate {@link Bar} is built); returns the just-completed bar if this tick opens a new bucket. */
     public Bar accept(Tick tick) {
-        Bar sample = new Bar(
-                tick.symbol(),
-                tick.receivedAtMillis(),
-                tick.receivedAtMillis() + 1,
-                tick.ltp(), tick.ltp(), tick.ltp(), tick.ltp(),
-                tick.volume(),
-                1);
-        return aggregator.accept(sample);
+        return aggregator.accept(tick.symbol(), tick.receivedAtMillis(), tick.ltp(), tick.volume());
     }
 
     /**

@@ -77,6 +77,29 @@ class BarAggregatorTest {
     }
 
     @Test
+    void tickFormBuildsTheSameBarAsDegenerateOneMinuteBars() {
+        BarAggregator viaTicks = new BarAggregator(5);
+        BarAggregator viaBars = new BarAggregator(5);
+        double[] prices = {100, 102, 99, 101, 103};
+        for (int i = 0; i < prices.length; i++) {
+            long t = ist(9, 15) + i * 50_000L;
+            assertNull(viaTicks.accept("NIFTY", t, prices[i], 3));
+            assertNull(viaBars.accept(new Bar("NIFTY", t, t + 1, prices[i], prices[i], prices[i], prices[i], 3, 1)));
+        }
+
+        Bar fromTicks = viaTicks.accept("NIFTY", ist(9, 20), 104, 1);
+        Bar fromBars = viaBars.accept(new Bar("NIFTY", ist(9, 20), ist(9, 20) + 1, 104, 104, 104, 104, 1, 1));
+        assertEquals(fromBars, fromTicks);
+        assertEquals(ist(9, 15), fromTicks.windowStart());
+        assertEquals(100, fromTicks.open(), TOL);
+        assertEquals(103, fromTicks.high(), TOL);
+        assertEquals(99, fromTicks.low(), TOL);
+        assertEquals(103, fromTicks.close(), TOL);
+        assertEquals(15, fromTicks.volume());
+        assertEquals(5, fromTicks.tickCount());
+    }
+
+    @Test
     void flushEmitsTheFinalPartialBucket() {
         BarAggregator agg = new BarAggregator(5);
         agg.accept(oneMin(9, 15, 100, 101, 99, 100, 10));

@@ -24,9 +24,6 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -35,6 +32,9 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Live source of ticks (SEAM 1, live side): AccelPix PUSHES every trade to this app over its streaming hub,
@@ -68,6 +68,11 @@ import org.slf4j.LoggerFactory;
  * {@link #lastServerMessageMillis()} is the liveness heartbeat for the transport and
  * {@link #lastTickMillis()} for the data.
  *
+ * <p><b>One parse per record.</b> Each incoming record is parsed into a JSON tree exactly once (Jackson 3,
+ * the JSON library Spring Boot 4 ships) and dispatched on its {@code type}; the earlier version re-parsed the
+ * same text up to three times (ticks, then type, then completion). The static {@code String} helpers that
+ * remain exist for the unit tests and delegate to the tree-based ones.
+ *
  * <p>The trust-all SSL context carried over from nqTicker is kept: AccelPix's certificate is not in the
  * default JDK trust store. All protocol parsing is in static, side-effect-free helpers so it is unit-tested
  * without a network; the connect/subscribe/reconnect behaviour is tested against a fake hub.
@@ -76,7 +81,7 @@ public class AccelpixTickProvider implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(AccelpixTickProvider.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
     static final String HUB_PATH = "/api/fda/apidata/stream";
@@ -214,22 +219,16 @@ public class AccelpixTickProvider implements AutoCloseable {
         return reply;
     }
 
-    /** Routes a completion record to the invocation waiting for it; completions nobody awaits (subscribe) are dropped. */
-    private void settle(String record) {
-        JsonNode node;
-        try {
-            node = MAPPER.readTree(record);
-        } catch (IOException e) {
-            return;
-        }
-        CompletableFuture<JsonNode> reply = pending.remove(node.path("invocationId").asText());
+    /** Routes a completion to the invocation waiting for it; completions nobody awaits (subscribe) are dropped. */
+    private void settle(JsonNode completion) {
+        CompletableFuture<JsonNode> reply = pending.remove(completion.path("invocationId").asString(""));
         if (reply == null) {
             return;
         }
-        if (node.hasNonNull("error")) {
-            reply.completeExceptionally(new IOException(node.get("error").asText()));
+        if (completion.hasNonNull("error")) {
+            reply.completeExceptionally(new IOException(completion.get("error").asString("")));
         } else {
-            reply.complete(resultOf(node));
+            reply.complete(resultOf(completion));
         }
     }
 
@@ -245,12 +244,12 @@ public class AccelpixTickProvider implements AutoCloseable {
     /** A completion's {@code result}, unwrapping a JSON-in-a-string payload; an absent result is an empty array. */
     static JsonNode resultOf(JsonNode completion) {
         JsonNode result = completion.path("result");
-        if (result.isTextual()) {
-            try {
-                return MAPPER.readTree(result.asText());
-            } catch (IOException e) {
-                log.warn("AccelPix completion result is not JSON: {}", result.asText());
+        if (result.isString()) {
+            JsonNode unwrapped = tree(result.asString(""));
+            if (unwrapped != null) {
+                return unwrapped;
             }
+            log.warn("AccelPix completion result is not JSON: {}", result.asString(""));
         }
         return result.isMissingNode() ? MAPPER.createArrayNode() : result;
     }
@@ -356,8 +355,9 @@ public class AccelpixTickProvider implements AutoCloseable {
 
     /**
      * Per-connection socket callbacks (OkHttp invokes them on its reader thread, one at a time). The first
-     * record is the handshake reply; once it is clean the subscription is sent, and from then on trade
-     * invocations are enqueued and everything else is housekeeping.
+     * record is the handshake reply; once it is clean the subscription is sent, and from then on each record
+     * is parsed once and dispatched by type: trade invocations are enqueued, completions settle their
+     * invocation, everything else is housekeeping.
      */
     private final class HubListener extends WebSocketListener {
 
@@ -402,8 +402,9 @@ public class AccelpixTickProvider implements AutoCloseable {
         }
 
         private void handle(WebSocket ws, String record, long now) {
+            JsonNode node = tree(record);
             if (!handshakeDone) {
-                String error = handshakeError(record);
+                String error = handshakeError(node, record);
                 if (error != null) {
                     log.error("AccelPix handshake rejected: {}", error);
                     ws.close(1000, "handshake rejected");
@@ -417,20 +418,35 @@ public class AccelpixTickProvider implements AutoCloseable {
                 log.info("AccelPix handshake ok - subscribed {} to {}", SUBSCRIBE_METHOD, symbols);
                 return;
             }
-            List<Tick> trades = parseTicks(record, now);
-            if (!trades.isEmpty()) {
-                lastTickMillis = now;
-                ticks.addAll(trades);
+            if (node == null) {
+                log.debug("AccelPix ignored unparseable message: {}", record);
                 return;
             }
-            int type = messageType(record);
-            if (type == TYPE_COMPLETION) {
-                settle(record);
+            int type = messageType(node);
+            if (type == TYPE_INVOCATION) {
+                List<Tick> trades = parseTicks(node, now);
+                if (!trades.isEmpty()) {
+                    lastTickMillis = now;
+                    ticks.addAll(trades);
+                } else {
+                    log.debug("AccelPix ignored invocation: {}", record);
+                }
+            } else if (type == TYPE_COMPLETION) {
+                settle(node);
             } else if (type == TYPE_CLOSE) {
                 log.warn("AccelPix server requested close: {}", record);
             } else if (type != TYPE_PING) {
                 log.debug("AccelPix ignored message: {}", record);
             }
+        }
+    }
+
+    /** Parses one record into a JSON tree, or {@code null} if it is not JSON. */
+    static JsonNode tree(String record) {
+        try {
+            return MAPPER.readTree(record);
+        } catch (JacksonException e) {
+            return null;
         }
     }
 
@@ -454,32 +470,43 @@ public class AccelpixTickProvider implements AutoCloseable {
 
     /** The negotiate reply's {@code connectionToken} (negotiateVersion 1), else its {@code connectionId}. */
     static String connectionToken(String negotiateJson) throws IOException {
-        JsonNode node = MAPPER.readTree(negotiateJson);
+        JsonNode node = tree(negotiateJson);
+        if (node == null) {
+            throw new IOException("negotiate reply is not JSON: " + negotiateJson);
+        }
         JsonNode token = node.hasNonNull("connectionToken") ? node.get("connectionToken") : node.get("connectionId");
         if (token == null) {
             throw new IOException("negotiate reply has no connection token: " + negotiateJson);
         }
-        return token.asText();
+        return token.asString("");
     }
 
     /** The handshake reply's error text, or {@code null} when the server accepted ({@code {}}). */
     static String handshakeError(String record) {
-        try {
-            JsonNode node = MAPPER.readTree(record);
-            return node.hasNonNull("error") ? node.get("error").asText() : null;
-        } catch (IOException e) {
+        return handshakeError(tree(record), record);
+    }
+
+    private static String handshakeError(JsonNode node, String record) {
+        if (node == null) {
             return "malformed handshake reply: " + record;
         }
+        return node.hasNonNull("error") ? node.get("error").asString("") : null;
     }
 
     /** The SignalR message {@code type} of a record, or -1 if absent/unparseable. */
     static int messageType(String record) {
-        try {
-            JsonNode node = MAPPER.readTree(record);
-            return node.has("type") ? node.get("type").asInt() : -1;
-        } catch (IOException e) {
-            return -1;
-        }
+        JsonNode node = tree(record);
+        return node == null ? -1 : messageType(node);
+    }
+
+    private static int messageType(JsonNode node) {
+        return node.path("type").asInt(-1);
+    }
+
+    /** String form of {@link #parseTicks(JsonNode, long)}: an unparseable record yields an empty list. */
+    static List<Tick> parseTicks(String record, long receivedAtMillis) {
+        JsonNode node = tree(record);
+        return node == null ? List.of() : parseTicks(node, receivedAtMillis);
     }
 
     /**
@@ -488,14 +515,8 @@ public class AccelpixTickProvider implements AutoCloseable {
      * falling back to the receive time if absent); tick volume = {@code qty}, the increment of this trade.
      * The quote-snapshot fields (ohlc/bid/ask) are not on the trade stream and are left 0, like the CSV source.
      */
-    static List<Tick> parseTicks(String record, long receivedAtMillis) {
-        JsonNode node;
-        try {
-            node = MAPPER.readTree(record);
-        } catch (IOException e) {
-            return List.of();
-        }
-        if (node.path("type").asInt(-1) != TYPE_INVOCATION || !TRADE_TARGET.equals(node.path("target").asText())) {
+    static List<Tick> parseTicks(JsonNode node, long receivedAtMillis) {
+        if (messageType(node) != TYPE_INVOCATION || !TRADE_TARGET.equals(node.path("target").asString(""))) {
             return List.of();
         }
         List<Tick> out = new ArrayList<>();
@@ -506,8 +527,8 @@ public class AccelpixTickProvider implements AutoCloseable {
             long seconds = trade.path("time").asLong(0);
             long timeMillis = seconds > 0 ? toEpochMillis(seconds) : receivedAtMillis;
             out.add(new Tick(
-                    trade.path("ticker").asText(),
-                    trade.path("price").asDouble(),
+                    trade.path("ticker").asString(""),
+                    trade.path("price").asDouble(0.0),
                     0, 0, 0, 0, 0, 0,
                     trade.path("qty").asLong(0),
                     trade.path("oi").asLong(0),
@@ -528,11 +549,7 @@ public class AccelpixTickProvider implements AutoCloseable {
         message.put("invocationId", invocationId);
         message.put("target", target);
         message.put("arguments", arguments);
-        try {
-            return MAPPER.writeValueAsString(message) + RECORD_SEPARATOR;
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to encode SignalR invocation", e);
-        }
+        return MAPPER.writeValueAsString(message) + RECORD_SEPARATOR;
     }
 
     private static SSLContext trustAllSslContext() {

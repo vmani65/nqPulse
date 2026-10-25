@@ -53,8 +53,8 @@ public class ReconcileRunner implements ApplicationRunner {
                 props.stopLossAtr(), props.entryTolSec(), props.exitTolSec());
 
         List<AmiTrade> reference = AmiTradeListReader.read(Path.of(props.amiTradesPath()));
-        long firstEntry = reference.get(0).entrySec();
-        long lastEntry = reference.get(reference.size() - 1).entrySec();
+        long firstEntry = reference.getFirst().entrySec();
+        long lastEntry = reference.getLast().entrySec();
 
         List<Trade> ours = BreakoutTickReplay.run(
                         props.tickCsvPath(), props.symbol(), props.tf(), props.literal(), props.stopLossAtr())

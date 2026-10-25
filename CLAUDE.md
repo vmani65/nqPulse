@@ -112,12 +112,51 @@ do NOT extend it).
   for closed bars. `BarIndicators` now also exposes raw `iBuy`/`iBuy2`/`iShort2` (diffed), and
   `ColumnDiffRunner` prints iBuy divergence onsets with cross margins. `lvwap` uses
   `linearRegEndpointFloat` (AmiBroker-faithful; proven neutral).
+- **PERFORMANCE PASS (2026-10-25, branch `feature/coderefactor`) — hot paths rewritten, parity preserved.**
+  The Java 25 / Boot 4.1 bump alone changed no source; this pass made the per-tick/per-bar code use it. Measured
+  first (single-file JMH-less bench on this JDK), then changed, then gated: `--mode=diff` report **byte-identical**
+  to `main`'s (built in a throwaway `git worktree` of `main`), 203 tests green. What changed and why:
+  (1) `CsvTickProvider.parse` hand-scans the fixed-width date/time (date parsed by `java.time` only when it
+  changes, cached per day; price still `Double.parseDouble` so values are bit-identical) + 1 MB read buffer —
+  1010 → 127 ns/row, the dominant cost of `--mode=ledger`/`reconcile` and the UI tick replay.
+  (2) `afl/DoubleWindow` (primitive ring buffer, two-`arraycopy` snapshot, flat clone) replaces the five
+  `Deque<Double>` windows in `BreakoutEngine` (441 → 182 ns per VWAP snapshot; `preview`'s per-tick deep copy
+  is now five array clones); `AflSeries.RefBool` replaces `Ref<Boolean>` in `SignalChain`.
+  (3) `strategy/breakout/IstTime` (`minuteOfDay`/`epochDay` by constant-offset arithmetic — IST has no DST, so
+  it is exact) replaces `Instant.atZone(IST)` in `LiveSessionCore.entriesAllowed` (per tick), `BreakoutTickReplay`,
+  `BarLevelReplay`, `OrderBook` and `BreakoutEngine.phase1` (28 → 2 ns, zero garbage; the engine derives
+  year-month once per day).
+  (4) `AccelpixTickProvider` parses each SignalR record ONCE and dispatches on `type` (was up to 3 Jackson
+  parses per tick), and moved to **Jackson 3** (`tools.jackson`, what Boot 4 ships) — the explicit Jackson 2
+  dependency is gone, so one JSON library instead of two. `AccelpixHistoryClient` + tests follow.
+  (5) No-garbage no-fill path: `OrderBook.onTick` returns `List.of()` unless something fills;
+  `BarAggregator.accept(symbol, time, price, volume)` lets `TickBarAdapter` fold a tick without building a `Bar`.
+  (6) `DbTickProvider.next` reads columns by ordinal. (7) **`JvmTuning` self-relaunch** (see 0.4) applies
+  `-XX:+UseCompactObjectHeaders` (JEP 519) and an optional AOT cache from Java, no launcher flags.
+  (8) Java 21+ idioms where they read better, perf-neutral: `Math.clamp`, `getFirst()`/`getLast()`, unnamed `_`
+  in ignored catches. NOT done: no timing of the full ledger run (the F: tick drive was not mounted).
 
 ### 0.4 How to run
 
 - **Build/test:** `./mvnw test` (skip the slow frontend with `-Dskip.installnodenpm=true -Dskip.npm=true`).
   Full jar: `./mvnw clean package` (builds the React frontend too). Run: `java -jar target/nqpulse.jar`.
   **Windows locks the jar while running** — stop the process before repackaging. The UI app binds **:8080**.
+- **JVM flags are applied from Java, not the launcher (`com.nqpulse.JvmTuning`, 2026-10-25):** `main` checks
+  whether `UseCompactObjectHeaders` is on; if not, it relaunches the same JVM (same java, VM args, jar/classpath,
+  program args) with `-XX:+UseCompactObjectHeaders` and `-Dnqpulse.relaunched=true`, inherits its stdio, waits,
+  and exits with its code — so `java -jar nqpulse.jar` alone gets the flags. Log lines: `Relaunching with [...]`
+  (parent) then `Tuned JVM (pid N): UseCompactObjectHeaders=true` (child). It stays out of the way when the
+  caller already set `UseCompactObjectHeaders`/`AOTCache*` on the command line, and tests never go through
+  `main`. **AOT cache (JEP 514/515, optional):** if `nqpulse.aot` sits next to the jar it is passed as
+  `-XX:AOTCache=`. Produce it with a training run — `java -XX:AOTCacheOutput=target/nqpulse.aot
+  -Dspring.context.exit=onRefresh -jar target/nqpulse.jar` (the `AOTCache*` arg suppresses the relaunch) — ideally
+  against the extracted jar (`java -Djarmode=tools -jar target/nqpulse.jar extract`), since classes loaded from
+  nested jars are not archived. Startup-only gain (the analysis modes); not yet measured here.
+- **Parity-gating a refactor:** build `main` in a throwaway worktree (`git worktree add ../nqPulse-baseline main`,
+  `./mvnw -q package -DskipTests -Dskip.installnodenpm=true -Dskip.npm=true`, `java -jar target/nqpulse.jar
+  --mode=diff --server.port=0` there), then run the same on the branch and `diff` the two
+  `target/column-diff-report.txt` files — they must be identical. (Running from `target/classes` is unreliable:
+  stale classes survive recompiles, and Git Bash mangles a `;` classpath.)
 - **UI (breakout tick replay):** default mode is `backtest` with `nqpulse.backtest.source=ticks` (set in
   `application.properties`). `java -jar target/nqpulse.jar`, open `http://localhost:8080/backtest`, set Bars (~2000),
   ms/bar (~10), timeframe 15m, **Start** → watch candles form tick-by-tick with VWAP/bands + entry/exit markers.
@@ -250,11 +289,12 @@ same root as the 24-Jan-19 case where AmiBroker churns shorts and our engine hol
 
 | Area | Files |
 |---|---|
-| AFL primitives | `strategy/breakout/afl/AflMath.java`, `AflSeries.java` |
-| Bar building | `strategy/breakout/BarAggregator.java`, `TickBarAdapter.java` |
+| AFL primitives | `strategy/breakout/afl/AflMath.java`, `AflSeries.java` (+`RefBool`), `DoubleWindow.java` (primitive bounded ring window behind every windowed function) |
+| Bar building | `strategy/breakout/BarAggregator.java` (+ tick-form `accept(symbol, time, price, volume)`), `TickBarAdapter.java`, `IstTime.java` (constant-offset IST `minuteOfDay`/`epochDay` — the per-tick time arithmetic) |
 | Layer-1 engine | `strategy/breakout/BreakoutEngine.java` (`literal`+`parity` flags, `process`/`processParity`/`flushParity`, intrabar `preview`/`previewPartialHour` via deep-copy ctor), `BarIndicators.java` (+`hourlyAtr`/`hourlyLr`), `SignalChain.java` |
 | **Layer-2 exec** | `strategy/breakout/exec/`: `StopOrder`, `OrderBook` (fill model), `Trade` (real+level prices), `BreakoutPositionManager`, `TradeLedger`, `BreakoutTickReplay`, `SignalPairing`; runners `LedgerRunner` (`--mode=ledger`) + `LedgerProperties`, `ReproductionRunner` (`--mode=reproduce`) |
-| Tick source | `dataprovider/backtest/CsvTickProvider.java` |
+| Tick source | `dataprovider/backtest/CsvTickProvider.java` (hand-scanned rows, per-day date cache, 1 MB buffer) |
+| JVM tuning | `JvmTuning.java` (self-relaunch with `-XX:+UseCompactObjectHeaders` + optional `nqpulse.aot`; pure `command(...)` builder unit-tested) |
 | **Live session (slices 2–3)** | `strategy/live/LiveSessionCore.java` (I/O-free loop: `warmUp` with bar-path position reconstruction/`onTick`/`onClock`, clock-close, signals, ledger, status), `LiveSession.java` (the `--mode=live` runner: stream→warm-up→stitch→`step` loop with reconnect gap-fill); `exec/BarLevelReplay.walk` (public, any bar size); `TickBarAdapter.accept(Bar)` (1-min history into the tick aggregator), `AccelpixTickProvider.poll(ms)`, `BreakoutPositionManager.entryPrice()`; tests `LiveSessionCoreTest` (replay equivalence) + `LiveSessionTest` |
 | **Live data (slice 1)** | `dataprovider/live/AccelpixHistoryClient.java` (hub `IEod`/`TicksHistory` sent over the LIVE stream socket via `AccelpixTickProvider.invoke` — one connection per api key; `intradayBars`/`backTicks`), `dataprovider/store/MarketDataStore.java` (app-owned SQLite cache, upsert, first/last/count; readable by `DbTickProvider`), `DataProperties` (`nqpulse.data.{path,symbol,history-days}`); tests incl. `AccelpixHistoryProbeTest` (real hub, runs only with `NQPULSE_LIVE_APIKEY`) |
 | UI overlay | `web/IndicatorBar.java`, `web/IndicatorUpdate.java`; `BacktestReplay` (`computeFromTicks`, markers); `frontend/src/CandleChart.tsx`, `useReplayStream.ts`, `App.tsx`, `types.ts` |
@@ -308,7 +348,8 @@ ahead. Stop and wait for the owner (Vinoth) after each slice.
   **Gotcha when bumping `nodeVersion` in the pom:** the plugin extracts the new Node over the old
   `frontend/node/` tree and leaves npm's nested modules mixed → `npm install` dies with
   "Class extends value undefined is not a constructor". Fix: `rm -rf frontend/node` and rebuild.
-- **Run:** `java -jar target\nqpulse.jar` (no args, no JVM flags — native access is baked into the jar manifest).
+- **Run:** `java -jar target\nqpulse.jar` (no args, no JVM flags — native access is baked into the jar manifest;
+  the performance flags are applied by `JvmTuning`'s self-relaunch, Section 0.4).
   Default mode is **backtest**; web UI at **http://localhost:8080/backtest** (live mode serves it at
   **/live**). `ModeRouteController` redirects `/` and the other mode's path to the active mode's path, so the
   URL always states the mode; the page reads the mode off its path and shows it as a toolbar badge.
@@ -348,7 +389,9 @@ and Windows locks the jar while running — stop the java process before `mvn pa
   (~213 MB, table `candles`, 1,272,764 1-min NIFTY bars, 2011-01-03 → 2024-12-31).
 - Web: `spring-boot-starter-web` + `-websocket` (STOMP). Frontend: React 19 + TypeScript 7 + Vite 8 + Lightweight
   Charts v5 + `@stomp/stompjs` 7.5 (frontend stack upgraded 2026-10-25; verified by a headless-Chrome replay
-  screenshot showing candles, VWAP/bands and BUY/SELL markers). Live feed: `okhttp` + `jackson-databind`.
+  screenshot showing candles, VWAP/bands and BUY/SELL markers). Live feed: `okhttp` + **Jackson 3**
+  (`tools.jackson.databind`, the JSON library Boot 4 ships via `starter-web`; the explicit Jackson 2
+  `jackson-databind` dependency was removed 2026-10-25 — do not re-add it).
 - Config in `src/main/resources/application.properties`:
   - `nqpulse.backtest.db-path`, `nqpulse.backtest.symbol`
   - `nqpulse.live.base-url`, `nqpulse.live.api-key` (BLANK in repo — supply via env `NQPULSE_LIVE_APIKEY`),
@@ -365,7 +408,12 @@ and Windows locks the jar while running — stop the java process before `mvn pa
 ## 5. Codebase map (every class)
 
 ### `com.nqpulse`
-- `NqPulseApplication` — `@SpringBootApplication @ConfigurationPropertiesScan @EnableScheduling`.
+- `NqPulseApplication` — `@SpringBootApplication @ConfigurationPropertiesScan @EnableScheduling`. `main` calls
+  `JvmTuning.relaunch(args)` first and exits with the child's code when a relaunch happened.
+- `JvmTuning` — the Java-side way to apply JVM flags (Section 0.4): HotSpot flag check via
+  `HotSpotDiagnosticMXBean`, child command built by the pure `command(java, vmArgs, classPath, sunJavaCommand,
+  args, aotCache)` (jar launch → `-jar <jar>`, class-path launch → `-cp <cp> <main>`), `inheritIO`, shutdown hook
+  gives the child 25 s to stop gracefully before `destroy()`.
 
 ### `dataprovider.backtest` (backtest data-in)
 - `Bar` — record mirroring a `candles` row (symbol, windowStart/End millis, OHLC, volume, tickCount).
@@ -538,7 +586,7 @@ at ≈ min(1000/delayMs, 40) candles/sec. The slider is UI playback only — it 
   step 3 for the 4-slice plan: 1 ✅ history+store, 2 ✅ session, 3 ✅ reconstruction+gap-fill, 4 ✅ live UI).
   `LiveApiSink` not built. Not yet run on a trading day.
 
-**Tests:** 181 JUnit tests, all green (4 skipped = the env-gated real-hub probe). Run
+**Tests:** 203 JUnit tests, all green (4 skipped = the env-gated real-hub probe). Run
 `./mvnw test -Dskip.installnodenpm=true -Dskip.npm=true`.
 
 ---

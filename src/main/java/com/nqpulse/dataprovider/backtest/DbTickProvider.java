@@ -46,22 +46,25 @@ public class DbTickProvider implements AutoCloseable {
         }
     }
 
-    /** Pull the next bar in time order, or {@code null} when the data is exhausted. */
+    /**
+     * Pull the next bar in time order, or {@code null} when the data is exhausted. Columns are read by their
+     * position in the SELECT (not by name), which skips a per-column label lookup on each of the 1.27M rows.
+     */
     public Bar next() {
         try {
             if (!rows.next()) {
                 return null;
             }
             return new Bar(
-                    rows.getString("symbol"),
-                    rows.getLong("window_start"),
-                    rows.getLong("window_end"),
-                    rows.getDouble("open"),
-                    rows.getDouble("high"),
-                    rows.getDouble("low"),
-                    rows.getDouble("close"),
-                    rows.getLong("volume"),
-                    rows.getInt("tick_count"));
+                    rows.getString(1),
+                    rows.getLong(2),
+                    rows.getLong(3),
+                    rows.getDouble(4),
+                    rows.getDouble(5),
+                    rows.getDouble(6),
+                    rows.getDouble(7),
+                    rows.getLong(8),
+                    rows.getInt(9));
         } catch (SQLException e) {
             throw new RuntimeException("Failed to read next bar", e);
         }
@@ -69,8 +72,8 @@ public class DbTickProvider implements AutoCloseable {
 
     @Override
     public void close() {
-        try { rows.close(); } catch (SQLException ignored) { }
-        try { statement.close(); } catch (SQLException ignored) { }
-        try { connection.close(); } catch (SQLException ignored) { }
+        try { rows.close(); } catch (SQLException _) { }
+        try { statement.close(); } catch (SQLException _) { }
+        try { connection.close(); } catch (SQLException _) { }
     }
 }

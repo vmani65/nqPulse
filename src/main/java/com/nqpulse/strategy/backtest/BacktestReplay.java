@@ -375,8 +375,8 @@ public class BacktestReplay {
         for (int i = 0; i < list.size(); i += stride) {
             out.add(list.get(i));
         }
-        if (out.get(out.size() - 1) != list.get(list.size() - 1)) {
-            out.add(list.get(list.size() - 1));
+        if (out.getLast() != list.getLast()) {
+            out.add(list.getLast());
         }
         return out;
     }
@@ -496,7 +496,7 @@ public class BacktestReplay {
                 return label(s);
             }
         }
-        return label(signals.get(0));
+        return label(signals.getFirst());
     }
 
     private void revealLocked(int count) {
@@ -539,7 +539,7 @@ public class BacktestReplay {
         if (series.isEmpty()) {
             haveBucket = false;
         } else {
-            CandleUpdate last = series.get(series.size() - 1);
+            CandleUpdate last = series.getLast();
             haveBucket = true;
             bucketTime = last.time();
             bucketOpen = last.open();
@@ -565,17 +565,11 @@ public class BacktestReplay {
     }
 
     static long clampDelay(long requested) {
-        if (requested < 0) {
-            return 0;
-        }
-        return Math.min(requested, MAX_DELAY_MS);
+        return Math.clamp(requested, 0, MAX_DELAY_MS);
     }
 
     static long clampMaxBars(long requested) {
-        if (requested < 1) {
-            return 1;
-        }
-        return Math.min(requested, MAX_BARS_LIMIT);
+        return Math.clamp(requested, 1, MAX_BARS_LIMIT);
     }
 
     static int clampTf(int requested) {

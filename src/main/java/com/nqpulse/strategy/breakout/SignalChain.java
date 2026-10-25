@@ -32,8 +32,8 @@ public final class SignalChain {
     private final AflSeries.BarsSince barsSinceUpper;
     private final AflSeries.Flip iBuyPosFlip;
     private final AflSeries.Flip iShortPosFlip;
-    private final AflSeries.Ref<Boolean> iShortPosRef;
-    private final AflSeries.Ref<Boolean> iBuyPosRef;
+    private final AflSeries.RefBool iShortPosRef;
+    private final AflSeries.RefBool iBuyPosRef;
     private final AflSeries.ValueWhen iBuy2HighWhen;
     private final AflSeries.ValueWhen iShort2LowWhen;
     private final AflSeries.ValueWhen buyStopRefWhen;
@@ -55,8 +55,8 @@ public final class SignalChain {
         barsSinceUpper = new AflSeries.BarsSince();
         iBuyPosFlip = new AflSeries.Flip();
         iShortPosFlip = new AflSeries.Flip();
-        iShortPosRef = new AflSeries.Ref<>();
-        iBuyPosRef = new AflSeries.Ref<>();
+        iShortPosRef = new AflSeries.RefBool();
+        iBuyPosRef = new AflSeries.RefBool();
         iBuy2HighWhen = new AflSeries.ValueWhen();
         iShort2LowWhen = new AflSeries.ValueWhen();
         buyStopRefWhen = new AflSeries.ValueWhen();
@@ -79,8 +79,8 @@ public final class SignalChain {
         barsSinceUpper = new AflSeries.BarsSince(other.barsSinceUpper);
         iBuyPosFlip = new AflSeries.Flip(other.iBuyPosFlip);
         iShortPosFlip = new AflSeries.Flip(other.iShortPosFlip);
-        iShortPosRef = new AflSeries.Ref<>(other.iShortPosRef);
-        iBuyPosRef = new AflSeries.Ref<>(other.iBuyPosRef);
+        iShortPosRef = new AflSeries.RefBool(other.iShortPosRef);
+        iBuyPosRef = new AflSeries.RefBool(other.iBuyPosRef);
         iBuy2HighWhen = new AflSeries.ValueWhen(other.iBuy2HighWhen);
         iShort2LowWhen = new AflSeries.ValueWhen(other.iShort2LowWhen);
         buyStopRefWhen = new AflSeries.ValueWhen(other.buyStopRefWhen);
@@ -107,10 +107,10 @@ public final class SignalChain {
         boolean iBuyPos = iBuyPosFlip.update(iBuy, iShort);
         boolean iShortPos = iShortPosFlip.update(iShort, iBuy);
 
-        Boolean prevIShortPos = iShortPosRef.update(iShortPos);
-        Boolean prevIBuyPos = iBuyPosRef.update(iBuyPos);
-        boolean iBuy2 = Boolean.TRUE.equals(prevIShortPos) && iBuyPos;
-        boolean iShort2 = Boolean.TRUE.equals(prevIBuyPos) && iShortPos;
+        boolean prevIShortPos = iShortPosRef.update(iShortPos);
+        boolean prevIBuyPos = iBuyPosRef.update(iBuyPos);
+        boolean iBuy2 = prevIShortPos && iBuyPos;
+        boolean iShort2 = prevIBuyPos && iShortPos;
 
         double valueWhenBuy2High = iBuy2HighWhen.update(iBuy2, high);
         double valueWhenShort2Low = iShort2LowWhen.update(iShort2, low);

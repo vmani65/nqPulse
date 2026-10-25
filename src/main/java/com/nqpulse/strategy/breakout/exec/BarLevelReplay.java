@@ -1,14 +1,12 @@
 package com.nqpulse.strategy.breakout.exec;
 
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
 import com.nqpulse.dataprovider.backtest.Bar;
 import com.nqpulse.strategy.breakout.BarIndicators;
 import com.nqpulse.strategy.breakout.BreakoutEngine;
+import com.nqpulse.strategy.breakout.IstTime;
 import com.nqpulse.strategy.breakout.exec.BreakoutPositionManager.Plan;
 
 /**
@@ -24,7 +22,6 @@ import com.nqpulse.strategy.breakout.exec.BreakoutPositionManager.Plan;
  */
 public final class BarLevelReplay {
 
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final int NO_ENTRY_BEFORE_MINUTE = 9 * 60 + 30;
 
     private BarLevelReplay() {
@@ -67,7 +64,6 @@ public final class BarLevelReplay {
     }
 
     private static boolean entriesAllowed(long millis) {
-        ZonedDateTime time = Instant.ofEpochMilli(millis).atZone(IST);
-        return time.getHour() * 60 + time.getMinute() >= NO_ENTRY_BEFORE_MINUTE;
+        return IstTime.minuteOfDay(millis) >= NO_ENTRY_BEFORE_MINUTE;
     }
 }

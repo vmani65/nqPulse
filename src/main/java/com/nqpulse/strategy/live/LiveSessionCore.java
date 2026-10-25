@@ -2,7 +2,6 @@ package com.nqpulse.strategy.live;
 
 import java.time.Instant;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -15,6 +14,7 @@ import com.nqpulse.dataprovider.live.Tick;
 import com.nqpulse.execution.Signal;
 import com.nqpulse.strategy.breakout.BarIndicators;
 import com.nqpulse.strategy.breakout.BreakoutEngine;
+import com.nqpulse.strategy.breakout.IstTime;
 import com.nqpulse.strategy.breakout.TickBarAdapter;
 import com.nqpulse.strategy.breakout.exec.BarLevelReplay;
 import com.nqpulse.strategy.breakout.exec.BreakoutPositionManager;
@@ -240,10 +240,9 @@ public final class LiveSessionCore {
         };
     }
 
-    /** breakout.afl's opening filter: no new entries before 09:30 IST (exits are never filtered). */
+    /** breakout.afl's opening filter: no new entries before 09:30 IST (exits are never filtered). Evaluated per tick, so it is plain arithmetic. */
     static boolean entriesAllowed(long millis) {
-        ZonedDateTime t = Instant.ofEpochMilli(millis).atZone(IST);
-        return t.getHour() * 60 + t.getMinute() >= NO_ENTRY_BEFORE_MINUTE;
+        return IstTime.minuteOfDay(millis) >= NO_ENTRY_BEFORE_MINUTE;
     }
 
     public Status status() {

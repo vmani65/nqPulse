@@ -61,6 +61,16 @@ class AccelpixTickProviderTest {
     }
 
     @Test
+    void messageTypeIsReadOnceFromTheParsedRecord() {
+        assertEquals(6, AccelpixTickProvider.messageType("{\"type\":6}"));
+        assertEquals(3, AccelpixTickProvider.messageType("{\"type\":3,\"invocationId\":\"1\"}"));
+        assertEquals(-1, AccelpixTickProvider.messageType("{}"));
+        assertEquals(-1, AccelpixTickProvider.messageType("not json"));
+        assertNull(AccelpixTickProvider.tree("not json"));
+        assertEquals(1, AccelpixTickProvider.parseTicks(AccelpixTickProvider.tree(TRADE), 0L).size());
+    }
+
+    @Test
     void framesSplitOnRecordSeparatorDroppingEmpties() {
         List<String> records = AccelpixTickProvider.splitRecords("{}" + RS + "{\"type\":6}" + RS + RS + "{\"a\":1}");
 

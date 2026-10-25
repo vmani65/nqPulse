@@ -12,8 +12,6 @@ import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nqpulse.dataprovider.backtest.Bar;
 
 import okhttp3.Response;
@@ -22,12 +20,15 @@ import okhttp3.WebSocketListener;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 class AccelpixHistoryClientTest {
 
     private static final char RS = AccelpixTickProvider.RECORD_SEPARATOR;
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static final String BARS = """
             [{"td":"2020-08-28T09:15:00","op":11630,"hp":11643.45,"lp":11630,"cp":11639.8,"vol":4575,"oi":440475},
@@ -188,14 +189,14 @@ class AccelpixHistoryClientTest {
                 JsonNode node;
                 try {
                     node = JSON.readTree(record);
-                } catch (IOException e) {
+                } catch (JacksonException e) {
                     continue;
                 }
-                if (node.path("type").asInt() != 1) {
+                if (node.path("type").asInt(-1) != 1) {
                     continue;
                 }
-                String id = node.path("invocationId").asText();
-                String target = node.path("target").asText();
+                String id = node.path("invocationId").asString("");
+                String target = node.path("target").asString("");
                 String completion = switch (target) {
                     case "Ticks" -> "{\"type\":3,\"invocationId\":\"" + id + "\"}" + RS + TRADE;
                     case "IEod" -> "{\"type\":3,\"invocationId\":\"" + id + "\",\"result\":" + BARS + "}";

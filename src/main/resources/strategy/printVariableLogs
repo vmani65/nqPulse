@@ -1,0 +1,274 @@
+_SECTION_BEGIN("SWING - Optimizable");
+
+SetBarsRequired(-2, -2);
+SetChartOptions(0, chartShowArrows | chartShowDates);
+SetPositionSize(1 * RoundLotSize, spsShares);
+SetTradeDelays(0, 0, 0, 0);
+Title = "";
+
+// ── Constants ────────────────────────────────────────────────────────────────
+periods     = 145;
+ua = 5;   ub = 120; uc = 15;  ud = 60;
+la = 20;  lb = 80;  lc = 5;   ld = 160;
+len1 = 40; len2 = 35; len3 = 80; len4 = 20;
+vol_thresh1 = 0.32;
+vol_thresh2 = 0.85;
+vol_thresh3 = 1.3;
+UseStopLoss = 1;
+StopLossATR = 2;
+
+// ── Intraday VWAP ────────────────────────────────────────────────────────────
+marketstarttime  = 091500;
+Bars_so_far_today = 1 + BarsSince(Day() != Ref(Day(), -1));
+StartBar          = ValueWhen(TimeNum() == marketstarttime, BarIndex());
+TodayVolume       = IIf(Sum(V, Bars_so_far_today) <= 0, 1, Sum(V, Bars_so_far_today));
+average           = (H + L + C) / 3;
+VWAP              = IIf(BarIndex() >= StartBar, Sum(average * V, Bars_so_far_today) / TodayVolume, Null);
+newday            = Ref(Day(), -1) != Day();
+yVWAP             = ValueWhen(newday, Ref(VWAP, -1), 1);
+newmonth          = Month() != Ref(Month(), -1);
+
+// ── Hourly regime (PRBATR / istate) ─────────────────────────────────────────
+tf = inHourly;
+
+TimeFrameSet(tf);
+    hBarIdx  = BarIndex();
+    hDateNum = DateNum();
+    hTimeNum = TimeNum();
+    hOpen    = Open;
+    hHigh    = High;
+    hLow     = Low;
+    hClose   = Close;
+    hVol     = Volume;
+    hATR     = ATR(periods);
+    hLR      = LinearReg(ATR(periods), periods);
+    PRBATR   = PercentRank(hLR, periods);
+    state    = IIf(PRBATR > Ref(PRBATR, -1) OR PRBATR >= 100, 1, -1);
+TimeFrameRestore();
+
+istate    = TimeFrameExpand(state,    tf);
+iPRBATR   = TimeFrameExpand(PRBATR,   tf);
+iHBarIdx  = TimeFrameExpand(hBarIdx,  tf);
+iHATR     = TimeFrameExpand(hATR,     tf);
+iHLR      = TimeFrameExpand(hLR,      tf);
+iHDateNum = TimeFrameExpand(hDateNum, tf, expandLast);
+iHTimeNum = TimeFrameExpand(hTimeNum, tf, expandLast);
+iHOpen    = TimeFrameExpand(hOpen,    tf, expandLast);
+iHHigh    = TimeFrameExpand(hHigh,    tf, expandLast);
+iHLow     = TimeFrameExpand(hLow,     tf, expandLast);
+iHClose   = TimeFrameExpand(hClose,   tf, expandLast);
+iHVol     = TimeFrameExpand(hVol,     tf, expandLast);
+
+// ── len / lvwap ───────────────────────────────────────────────────────────────
+len   = IIf(istate == -1 AND iPRBATR == 0,   len1,
+        IIf(istate == -1 AND iPRBATR != 0,   len2,
+        IIf(istate ==  1 AND iPRBATR == 100,  len3,
+                                              len4)));
+lvwap = LinearReg(VWAP, len);
+
+// ── ATR indicators ───────────────────────────────────────────────────────────
+atrIntraday = ATR(1);
+ATR14       = ATR(14);
+
+// ── 15-min volatility band tier ──────────────────────────────────────────────
+TimeFrameSet(in15Minute);
+    _h4 = Highest(4);
+    _l4 = Lowest(4);
+TimeFrameRestore();
+
+_h4_exp  = TimeFrameExpand(_h4, in15Minute, expandLast);
+_l4_exp  = TimeFrameExpand(_l4, in15Minute, expandLast);
+h_hour   = _h4_exp;
+l_hour   = _l4_exp;
+diff_hour = h_hour - l_hour;
+mid_hour  = (h_hour + l_hour) * 0.5;
+pct_hour  = 100 * diff_hour / Max(1e-10, mid_hour);
+
+flag = IIf(pct_hour >= 0 AND pct_hour <= vol_thresh3, 1, 0);
+
+// ── Bands ────────────────────────────────────────────────────────────────────
+upper = IIf(pct_hour >= 0    AND pct_hour <= vol_thresh1, lvwap + atrIntraday + ua,
+        IIf(pct_hour > vol_thresh1 AND pct_hour < vol_thresh2, lvwap + atrIntraday + ub,
+        IIf(pct_hour > vol_thresh2 AND pct_hour < vol_thresh3, lvwap + atrIntraday + uc,
+                                                                lvwap + atrIntraday + ud)));
+
+lower = IIf(pct_hour >= 0    AND pct_hour <= vol_thresh1, lvwap - atrIntraday - la,
+        IIf(pct_hour > vol_thresh1 AND pct_hour < vol_thresh2, lvwap - atrIntraday - lb,
+        IIf(pct_hour > vol_thresh2 AND pct_hour < vol_thresh3, lvwap - atrIntraday - lc,
+                                                                lvwap - atrIntraday - ld)));
+
+// ── Regime signals ───────────────────────────────────────────────────────────
+iBuy      = IIf(BarsSince(Cross(lower, Low)) > BarsSince(Cross(C, upper)), 1, 0);
+iShort    = 1 - iBuy;
+iBuyPos   = Flip(iBuy, iShort);
+iShortPos = Flip(iShort, iBuy);
+iBuy2     = Ref(iShortPos, -1) AND iBuyPos;
+iShort2   = Ref(iBuyPos,  -1) AND iShortPos;
+
+iBuy2High  = IIf(newday, Max(Open, ValueWhen(iBuy2,  H)), ValueWhen(iBuy2,  H));
+iShort2Low = IIf(newday, Min(Open, ValueWhen(iShort2, L)), ValueWhen(iShort2, L));
+
+avoid_opening_vol = TimeNum() < 093000;
+
+// ── Entry / exit signals ─────────────────────────────────────────────────────
+Buy   = iBuyPos  AND H > iBuy2High  AND NOT avoid_opening_vol;
+Short = iShortPos AND L < iShort2Low AND NOT avoid_opening_vol;
+Sell  = Short;
+Cover = Buy;
+
+Buy_s1 = Buy;  Short_s1 = Short;  Sell_s1 = Sell;  Cover_s1 = Cover;
+
+BuyRef_forStop   = ValueWhen(Buy,   iBuy2High);
+ShortRef_forStop = ValueWhen(Short, iShort2Low);
+
+if (UseStopLoss)
+{
+    StopLong  = L <= ValueWhen(Buy,   iBuy2High)  - ATR(14) * StopLossATR;
+    StopShort = H >= ValueWhen(Short, iShort2Low) + ATR(14) * StopLossATR;
+    Sell  = (Short AND NOT avoid_opening_vol) OR StopLong;
+    Cover = (Buy   AND NOT avoid_opening_vol) OR StopShort;
+}
+
+StopLong_cap  = IIf(UseStopLoss, StopLong,  0);
+StopShort_cap = IIf(UseStopLoss, StopShort, 0);
+Sell_s2  = Sell;
+Cover_s2 = Cover;
+
+Buy   = ExRem(Buy,   Sell);
+Sell  = ExRem(Sell,  Buy);
+Short = ExRem(Short, Cover);
+Cover = ExRem(Cover, Short);
+
+Buy_s3 = Buy;  Sell_s3 = Sell;  Short_s3 = Short;  Cover_s3 = Cover;
+
+BuyPrice   = ValueWhen(Buy,   iBuy2High);
+ShortPrice = ValueWhen(Short, iShort2Low);
+SellPrice  = ShortPrice;
+CoverPrice = BuyPrice;
+
+Buy   = ExRem(Buy,   Sell);
+Sell  = ExRem(Sell,  Buy);
+Short = ExRem(Short, Cover);
+Cover = ExRem(Cover, Short);
+
+PosLong        = Flip(Buy,   Sell);
+PosShort       = Flip(Short, Cover);
+flipShortToLong = Ref(PosShort, -1) AND Buy;
+flipLongToShort = Ref(PosLong,  -1) AND Short;
+
+// ── Chart plots ──────────────────────────────────────────────────────────────
+color = IIf(iBuyPos, ParamColor("Positive Bias", colorGreen), ParamColor("Negative Bias", colorRed));
+Plot(C,     "", color, 64);
+Plot(upper, "Upper", colorGreen, styleThick);
+Plot(lower, "Lower", colorRed,   styleThick);
+PlotShapes(IIf(Buy,   shapeUpArrow,   shapeNone), colorWhite, 0, L, Offset = -45);
+PlotShapes(IIf(Short, shapeDownArrow, shapeNone), colorWhite, 0, H, Offset = -45);
+PlotShapes(Sell  * shapeStar, colorBrightGreen, 0, High,  12);
+PlotShapes(Cover * shapeStar, colorRed,         0, Low,  -12);
+
+// ── Live signal webhook ──────────────────────────────────────────────────────
+bi           = BarCount - 1;
+dtStrLast    = DateTimeToStr(LastValue(DateTime()));
+CurrentPrice = LastValue(C);
+
+if (flipShortToLong[bi])
+{
+    ih = InternetOpenURL("http://localhost:8080/api/flip?signalType=CE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast);
+    if (ih) InternetClose(ih);
+}
+else if (flipLongToShort[bi])
+{
+    ih = InternetOpenURL("http://localhost:8080/api/flip?signalType=PE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast);
+    if (ih) InternetClose(ih);
+}
+else
+{
+    if (Buy[bi])   { ih = InternetOpenURL("http://localhost:8080/api/longEntry?signalType=CE&currentPrice="  + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast); if (ih) InternetClose(ih); }
+    if (Sell[bi])  { ih = InternetOpenURL("http://localhost:8080/api/longExit?signalType=CE&currentPrice="   + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast); if (ih) InternetClose(ih); }
+    if (Short[bi]) { ih = InternetOpenURL("http://localhost:8080/api/shortEntry?signalType=PE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast); if (ih) InternetClose(ih); }
+    if (Cover[bi]) { ih = InternetOpenURL("http://localhost:8080/api/shortExit?signalType=PE&currentPrice="  + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast); if (ih) InternetClose(ih); }
+}
+
+// ── CSV export ───────────────────────────────────────────────────────────────
+// Param() opens a dialog in AmiBroker so you can pick the year before running.
+// AFL computes ALL bars (full history for warm state), but only WRITES the
+// requested year to the output file — so each run is fast and files stay small.
+//
+// Workflow (repeat for each year you want to compare):
+//   1. Set Export Year in the Param dialog (e.g. 2023)
+//   2. Apply AFL — writes D:\amilogs\swing_master_log_2023.txt
+//   3. Start Java replay from 2011-01-03 at max speed
+//   4. python compare_logs.py --year 2023
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Exports ALL bars to a single file — run AmiBroker once, compare any year.
+// This will take 15-30 minutes for 1.18M bars. Watch the Trace window.
+// compare_logs.py --year filters from this one file without re-running AFL.
+
+_dtArr = DateTime();
+_dnArr = DateNum();
+_tnArr = TimeNum();
+
+logFile = "D:\\amilogs\\swing_master_log.txt";
+fh = fopen(logFile, "w");
+
+if (fh)
+{
+    fputs(
+        "bar,datetime,date,timenum" +
+        ",open,high,low,close,volume" +
+        ",bars_so_far_today,startbar,today_volume,average,vwap,newday,yvwap,newmonth" +
+        ",istate,iPRBATR,iHBarIdx,iHATR,iHLR,iHDateNum,iHTimeNum,iHOpen,iHHigh,iHLow,iHClose,iHVol" +
+        ",len,lvwap" +
+        ",atrIntraday,ATR14" +
+        ",_h4_exp,_l4_exp,h_hour,l_hour,diff_hour,mid_hour,pct_hour,flag" +
+        ",upper,lower" +
+        ",iBuy,iShort,iBuyPos,iShortPos,iBuy2,iShort2,iBuy2High,iShort2Low" +
+        ",avoid_opening_vol" +
+        ",Buy_s1,Short_s1,Sell_s1,Cover_s1" +
+        ",StopLong,StopShort,BuyRef_forStop,ShortRef_forStop" +
+        ",Sell_s2,Cover_s2" +
+        ",Buy_s3,Sell_s3,Short_s3,Cover_s3" +
+        ",BuyPrice,ShortPrice,SellPrice,CoverPrice" +
+        ",Buy_final,Sell_final,Short_final,Cover_final" +
+        ",PosLong,PosShort,flipShortToLong,flipLongToShort" +
+        "\n",
+        fh
+    );
+
+    _TRACE("Export started — BarCount=" + NumToStr(BarCount, 0.0) + "  file=" + logFile);
+
+    for (i = 0; i < BarCount; i++)
+    {
+        row  = StrFormat("%.0f", i) + "," + DateTimeToStr(_dtArr[i]) + "," + StrFormat("%.0f", _dnArr[i]) + "," + StrFormat("%.0f", _tnArr[i]) + ",";
+        row += StrFormat("%.4f", O[i]) + "," + StrFormat("%.4f", H[i]) + "," + StrFormat("%.4f", L[i]) + "," + StrFormat("%.4f", C[i]) + "," + StrFormat("%.0f", V[i]) + ",";
+        row += StrFormat("%.0f", Bars_so_far_today[i]) + "," + StrFormat("%.0f", StartBar[i]) + "," + StrFormat("%.4f", TodayVolume[i]) + "," + StrFormat("%.6f", average[i]) + "," + StrFormat("%.6f", VWAP[i]) + "," + StrFormat("%.0f", newday[i]) + "," + StrFormat("%.6f", yVWAP[i]) + "," + StrFormat("%.0f", newmonth[i]) + ",";
+        row += StrFormat("%.0f", istate[i]) + "," + StrFormat("%.6f", iPRBATR[i]) + "," + StrFormat("%.0f", iHBarIdx[i]) + "," + StrFormat("%.6f", iHATR[i]) + "," + StrFormat("%.6f", iHLR[i]) + "," + StrFormat("%.0f", iHDateNum[i]) + "," + StrFormat("%.0f", iHTimeNum[i]) + "," + StrFormat("%.4f", iHOpen[i]) + "," + StrFormat("%.4f", iHHigh[i]) + "," + StrFormat("%.4f", iHLow[i]) + "," + StrFormat("%.4f", iHClose[i]) + "," + StrFormat("%.0f", iHVol[i]) + ",";
+        row += StrFormat("%.0f", len[i]) + "," + StrFormat("%.6f", lvwap[i]) + ",";
+        row += StrFormat("%.6f", atrIntraday[i]) + "," + StrFormat("%.6f", ATR14[i]) + ",";
+        row += StrFormat("%.4f", _h4_exp[i]) + "," + StrFormat("%.4f", _l4_exp[i]) + "," + StrFormat("%.4f", h_hour[i]) + "," + StrFormat("%.4f", l_hour[i]) + "," + StrFormat("%.6f", diff_hour[i]) + "," + StrFormat("%.6f", mid_hour[i]) + "," + StrFormat("%.8f", pct_hour[i]) + "," + StrFormat("%.0f", flag[i]) + ",";
+        row += StrFormat("%.4f", upper[i]) + "," + StrFormat("%.4f", lower[i]) + ",";
+        row += StrFormat("%.0f", iBuy[i]) + "," + StrFormat("%.0f", iShort[i]) + "," + StrFormat("%.0f", iBuyPos[i]) + "," + StrFormat("%.0f", iShortPos[i]) + "," + StrFormat("%.0f", iBuy2[i]) + "," + StrFormat("%.0f", iShort2[i]) + "," + StrFormat("%.4f", iBuy2High[i]) + "," + StrFormat("%.4f", iShort2Low[i]) + ",";
+        row += StrFormat("%.0f", avoid_opening_vol[i]) + ",";
+        row += StrFormat("%.0f", Buy_s1[i]) + "," + StrFormat("%.0f", Short_s1[i]) + "," + StrFormat("%.0f", Sell_s1[i]) + "," + StrFormat("%.0f", Cover_s1[i]) + ",";
+        row += StrFormat("%.0f", StopLong_cap[i]) + "," + StrFormat("%.0f", StopShort_cap[i]) + "," + StrFormat("%.4f", BuyRef_forStop[i]) + "," + StrFormat("%.4f", ShortRef_forStop[i]) + ",";
+        row += StrFormat("%.0f", Sell_s2[i]) + "," + StrFormat("%.0f", Cover_s2[i]) + ",";
+        row += StrFormat("%.0f", Buy_s3[i]) + "," + StrFormat("%.0f", Sell_s3[i]) + "," + StrFormat("%.0f", Short_s3[i]) + "," + StrFormat("%.0f", Cover_s3[i]) + ",";
+        row += StrFormat("%.4f", BuyPrice[i]) + "," + StrFormat("%.4f", ShortPrice[i]) + "," + StrFormat("%.4f", SellPrice[i]) + "," + StrFormat("%.4f", CoverPrice[i]) + ",";
+        row += StrFormat("%.0f", Buy[i]) + "," + StrFormat("%.0f", Sell[i]) + "," + StrFormat("%.0f", Short[i]) + "," + StrFormat("%.0f", Cover[i]) + ",";
+        row += StrFormat("%.0f", PosLong[i]) + "," + StrFormat("%.0f", PosShort[i]) + "," + StrFormat("%.0f", flipShortToLong[i]) + "," + StrFormat("%.0f", flipLongToShort[i]) + "\n";
+        fputs(row, fh);
+
+        if ((i % 100000) == 0 AND i > 0)
+            _TRACE("  ... " + NumToStr(i, 0.0) + " / " + NumToStr(BarCount, 0.0) + " bars written");
+    }
+
+    fclose(fh);
+    _TRACE("DONE: " + NumToStr(BarCount, 0.0) + " bars written to " + logFile);
+}
+else
+{
+    _TRACE("ERROR: Cannot open log file. Ensure D:\\amilogs\\ folder exists.");
+}
+
+_SECTION_END();

@@ -1,0 +1,23 @@
+target/
+*.class
+.idea/
+*.iml
+.vscode/
+
+# Per-machine Claude Code permissions
+.claude/settings.local.json
+
+# Secrets / local env — the AccelPix key is supplied via NQPULSE_LIVE_APIKEY, never committed
+.env
+*.local.properties
+
+# Local databases and logs (market data lives on D:/F:, never in the repo)
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Frontend: local node + deps + generated build output
+frontend/node_modules/
+frontend/node/
+src/main/resources/static/

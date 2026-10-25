@@ -1,0 +1,245 @@
+_SECTION_BEGIN("SWING - Optimizable");
+
+GraphXSpace = Param("GraphXSpace", 10, -50, 150);
+SetBarsRequired(-2, -2);
+SetChartOptions(0, chartShowArrows | chartShowDates);
+
+SetPositionSize(1 * RoundLotSize, spsShares);
+SetTradeDelays(0, 0, 0, 0);
+Title = "";
+
+marketstarttime = 091500;
+Bars_so_far_today = 1 + BarsSince(Day() != Ref(Day(), -1));
+StartBar = ValueWhen(TimeNum() == marketstarttime, BarIndex());
+TodayVolume = IIf(Sum(V, Bars_so_far_today) <= 0, 1, Sum(V, Bars_so_far_today));
+average = (H + L + C) / 3;
+VWAP = IIf(BarIndex() >= StartBar, Sum(average * V, Bars_so_far_today) / TodayVolume, Null);
+
+newday = Ref(Day(), -1) != Day();
+yVWAP = ValueWhen(newday, Ref(VWAP, -1), 1);
+OptimizerSetEngine("cmae");
+
+/*
+periods = Optimize("ATR Periods", 80, 20, 200, 5);
+ua = Optimize("ua Base", 20, 5, 100, 5);
+ub = Optimize("ub Base", 46, 10, 150, 5);
+uc = Optimize("uc Base", 25, 5, 100, 5);
+ud = Optimize("ud Base", 59, 10, 200, 5);
+la = Optimize("la Base", 78, 20, 300, 5);
+lb = Optimize("lb Base", 36, 10, 150, 5);
+lc = Optimize("lc Base", 27, 5, 100, 5);
+ld = Optimize("ld Base", 91, 20, 300, 5);
+
+len1 = Optimize("Len1", 30, 10, 80, 5);
+len2 = Optimize("Len2", 30, 10, 80, 5);
+len3 = Optimize("Len3", 45, 15, 100, 5);
+len4 = Optimize("Len4", 160, 20, 300, 5);
+
+vol_thresh1 = Optimize("Vol Thresh 1", 0.2, 0.1, 1.5, 0.01);
+vol_thresh2 = Optimize("Vol Thresh 2", 0.2, 0.3, 2.0, 0.01);
+vol_thresh3 = Optimize("Vol Thresh 3", 1.0, 0.8, 2.5, 0.01);
+UseStopLoss = 1;
+StopLossATR = Optimize("ATR Scaling", 1.0, 0.0, 3.0, 0.05);
+*/
+
+
+periods = 145;
+ua = 5;
+ub = 120;
+uc = 15;
+ud = 60;
+la = 20;
+lb = 80;
+lc = 5;
+ld = 160;
+len1 = 40;
+len2 = 35;
+len3 = 80;
+len4 = 20;
+vol_thresh1 = 0.32;
+vol_thresh2 = 0.85;
+vol_thresh3 = 1.3;
+UseStopLoss = 1;
+StopLossATR = 2;
+
+barup = ParamColor("Positive Bias", colorGreen);
+bardown = ParamColor("Negative Bias", colorRed);
+showMsgBoard = ParamToggle("Show Dashboard", "NO|YES", 0);
+
+tf = inHourly;
+
+TimeFrameSet(tf);
+PRBATR = PercentRank(LinearReg(ATR(periods), periods), periods);
+state = IIf(PRBATR > Ref(PRBATR, -1) OR PRBATR >= 100, 1, -1);
+TimeFrameRestore();
+
+istate = TimeFrameExpand(state, tf);
+iPRBATR = TimeFrameExpand(PRBATR, tf);
+
+newmonth = month() != Ref(month(), -1);
+
+len = IIf(istate == -1 AND iPRBATR == 0, len1, IIf(istate == -1 AND iPRBATR != 0, len2, IIf(istate == 1 AND iPRBATR == 100, len3, len4)));
+lvwap = LinearReg(VWAP, len);
+
+atrIntraday = ATR(1);
+
+// --- Use last 4 CLOSED 15-minute candles instead of hourly H/L ---
+TimeFrameSet(in15Minute);
+    _h4 = Highest(4);   // highest high of last 4 closed 15m bars
+    _l4 = Lowest(4);    // lowest  low  of last 4 closed 15m bars
+    //_TRACE("Highest : "+_h4+"Lowest"+_l4);
+    //_h4 = HHV(H, 4);   // Highest high of last 4 closed 15m bars
+    //_l4 = LLV(L, 4);
+    //_TRACE("Highest : "+_h4+"Lowest"+_l4);
+TimeFrameRestore();
+
+// Hold values until next 15m close on your base timeframe
+h_hour = TimeFrameExpand(_h4, in15Minute, expandLast);  // replaces prior hourly High
+l_hour = TimeFrameExpand(_l4, in15Minute, expandLast);  // replaces prior hourly Low
+//_TRACE("h_hour : "+h_hour+"Lowest"+l_hour);
+// Preserve your downstream calculations
+diff_hour = h_hour - l_hour;
+mid_hour  = (h_hour + l_hour) * 0.5;
+pct_hour  = 100 * diff_hour / Max(1e-10, mid_hour);  // guard against divide-by-zero
+//_TRACE("pct_hour : "+pct_hour);
+
+flag = IIf(pct_hour >= 0 AND pct_hour <= vol_thresh3, 1, 0);
+
+// OPTIMIZABLE 4-TIER ENVELOPE SYSTEM
+upper = IIf(pct_hour >= 0 AND pct_hour <= vol_thresh1,
+             lvwap + atrIntraday + ua,
+         IIf(pct_hour > vol_thresh1 AND pct_hour < vol_thresh2,
+             lvwap + atrIntraday + ub,
+         IIf(pct_hour > vol_thresh2 AND pct_hour < vol_thresh3,
+             lvwap + atrIntraday + uc,
+             lvwap + atrIntraday + ud)));
+
+lower = IIf(pct_hour >= 0 AND pct_hour <= vol_thresh1,
+             lvwap - atrIntraday - la,
+         IIf(pct_hour > vol_thresh1 AND pct_hour < vol_thresh2,
+             lvwap - atrIntraday - lb,
+         IIf(pct_hour > vol_thresh2 AND pct_hour < vol_thresh3,
+             lvwap - atrIntraday - lc,
+             lvwap - atrIntraday - ld)));
+
+Plot(upper, "Upper", colorGreen, styleThick);
+Plot(lower, "Lower", colorRed, styleThick);
+
+color = IIf(BarsSince(Cross(lower, Low)) > BarsSince(Cross(C, upper)), barup, bardown);
+iBuy = IIf(BarsSince(Cross(lower, Low)) > BarsSince(Cross(C, upper)), 1, 0);
+iShort = IIf(BarsSince(Cross(lower, Low)) > BarsSince(Cross(C, upper)), 0, 1);
+iBuyPos = Flip(iBuy, iShort);
+iShortPos = Flip(iShort, iBuy);
+iBuy2 = Ref(iShortPos, -1) AND iBuyPos;
+iShort2 = Ref(iBuyPos, -1) AND iShortPos;
+iBuy2High = IIf(newday, Max(Open, ValueWhen(iBuy2, H)), ValueWhen(iBuy2, H));
+iShort2Low = IIf(newday, Min(Open, ValueWhen(iShort2, L)), ValueWhen(iShort2, L));
+
+// AVOID OPENING VOLATILITY - NO TRADES BEFORE 9:30 AM
+avoid_opening_vol = TimeNum() < 093000;
+
+// ORIGINAL ENTRY SIGNALS WITH OPENING FILTER
+Buy = iBuyPos AND H > iBuy2High AND NOT avoid_opening_vol;
+Short = iShortPos AND L < iShort2Low AND NOT avoid_opening_vol;
+
+// ORIGINAL EXIT SIGNALS WITH OPENING FILTER
+Sell = Short;
+Cover = Buy;
+
+// OPTIMIZABLE RISK MANAGEMENT
+if(UseStopLoss)
+{
+    StopLong = L <= ValueWhen(Buy, iBuy2High) - ATR(14) * StopLossATR;
+    StopShort = H >= ValueWhen(Short, iShort2Low) + ATR(14) * StopLossATR;
+    Sell = (Short AND NOT avoid_opening_vol) OR StopLong;
+    Cover = (Buy AND NOT avoid_opening_vol) OR StopShort;
+}
+
+Buy = ExRem(Buy, Sell);
+Sell = ExRem(Sell, Buy);
+Short = ExRem(Short, Cover);
+Cover = ExRem(Cover, Short);
+BuyPrice = ValueWhen(Buy, iBuy2High);
+ShortPrice = ValueWhen(Short, iShort2Low);
+
+SellPrice = ShortPrice;
+CoverPrice = BuyPrice;
+
+Buy = ExRem(Buy, Sell);
+Sell = ExRem(Sell, Buy);
+Short = ExRem(Short, Cover);
+Cover = ExRem(Cover, Short);
+
+bi = BarCount - 1;
+
+// --- Position state from final trade signals ---
+PosLong  = Flip(Buy,   Sell);    // 1 when in long trade
+PosShort = Flip(Short, Cover);   // 1 when in short trade
+
+// Flip detection (state change):
+flipShortToLong = Ref(PosShort, -1) AND Buy;    // short -> long
+flipLongToShort = Ref(PosLong,  -1) AND Short;  // long  -> short
+
+// --- Handle flips first ---
+// inside your bar loop where 'bi' is the bar index:
+dtStrLast = DateTimeToStr( LastValue( DateTime() ) );
+lastPrice    = LastValue( C );
+CurrentPrice    = LastValue( C );
+o_ = O[bi];  h_ = H[bi];  l_ = L[bi];  c_ = C[bi];
+
+if (flipShortToLong[bi])
+{
+    APIUrl = "http://localhost:8080/api/flip?signalType=CE&currentPrice="+ NumToStr(CurrentPrice, 1.2)+ "&strategyName=SwingMaster&time=" + dtStrLast;
+    ih = InternetOpenURL(APIUrl);
+    if (ih) InternetClose(ih);
+}
+else if (flipLongToShort[bi])
+{
+    APIUrl = "http://localhost:8080/api/flip?signalType=PE&currentPrice="+ NumToStr(CurrentPrice, 1.2)+ "&strategyName=SwingMaster&time=" + dtStrLast;
+    ih = InternetOpenURL(APIUrl);
+    if (ih) InternetClose(ih);
+}
+else
+{
+    if (Buy[bi])
+    {
+        APIUrl = "http://localhost:8080/api/longEntry?signalType=CE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast;
+        ih = InternetOpenURL(APIUrl);
+        if (ih) InternetClose(ih);
+    }
+
+    if (Sell[bi])
+    {
+        APIUrl = "http://localhost:8080/api/longExit?signalType=CE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast;
+        ih = InternetOpenURL(APIUrl);
+        if (ih) InternetClose(ih);
+    }
+
+    if (Short[bi])
+    {
+        APIUrl = "http://localhost:8080/api/shortEntry?signalType=PE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast;
+        ih = InternetOpenURL(APIUrl);
+        if (ih) InternetClose(ih);
+    }
+
+    if (Cover[bi])
+    {
+        APIUrl = "http://localhost:8080/api/shortExit?signalType=PE&currentPrice=" + NumToStr(CurrentPrice, 1.2) + "&strategyName=SwingMaster&time=" + dtStrLast;
+        ih = InternetOpenURL(APIUrl);
+        if (ih) InternetClose(ih);
+    }
+}
+
+PlotShapes(IIf(Buy, shapeSquare, shapeNone), colorGreen, 0, L, Offset = -40);
+PlotShapes(IIf(Buy, shapeSquare, shapeNone), colorLime, 0, L, Offset = -50);
+PlotShapes(IIf(Buy, shapeUpArrow, shapeNone), colorWhite, 0, L, Offset = -45);
+PlotShapes(IIf(Short, shapeSquare, shapeNone), colorRed, 0, H, Offset = 40);
+PlotShapes(IIf(Short, shapeSquare, shapeNone), colorOrange, 0, H, Offset = 50);
+PlotShapes(IIf(Short, shapeDownArrow, shapeNone), colorWhite, 0, H, Offset = -45);
+
+PlotShapes(Sell * shapeStar, colorBrightGreen, 0, High, 12);
+PlotShapes(Cover * shapeStar, colorRed, 0, Low, -12);
+
+Plot(C, "", color, 64);
+
+_SECTION_END();
